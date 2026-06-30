@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Grid Monitor — 死活監視</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ======= サイトヘッダー ======= -->
+  <div class="site-header">
+    <div class="header-left">
+      <span class="logo-badge">▦ Grid Monitor</span>
+      <h1>死活監視ダッシュボード</h1>
+      <span id="total-count" class="total-count"></span>
+    </div>
+    <div id="summary-bar" class="summary-bar"></div>
+    <div class="header-right">
+      <div class="update-info">
+        <span>最終更新: <span id="update-time">—</span></span>
+        <span>次回更新: <span id="countdown">—</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======= タブナビゲーション ======= -->
+  <div class="tab-nav">
+    <button class="tab-btn active" data-tab="dashboard">▦ ダッシュボード</button>
+    <button class="tab-btn"        data-tab="stats">≡ 障害履歴・統計</button>
+  </div>
+
+  <!-- ======= エラーバナー ======= -->
+  <div id="error-banner" class="error-banner" style="display:none">
+    <span class="error-icon">⚠</span>
+    <span>API接続エラー: <span id="error-msg"></span></span>
+    <button id="error-close">✕</button>
+  </div>
+
+  <!-- ======= ダッシュボードタブ ======= -->
+  <div id="tab-dashboard" class="tab-panel" style="display:block">
+
+    <!-- フィルターバー -->
+    <div class="filter-bar">
+      <div class="search-wrap">
+        <input type="text" id="search-input" class="search-input"
+               placeholder="ホスト名で検索（例: web-06）"
+               autocomplete="off" spellcheck="false">
+        <button id="search-btn" class="btn-primary">検索</button>
+        <button id="search-clear" class="btn-icon-clear" style="display:none">✕</button>
+      </div>
+      <div class="status-filter">
+        <button class="sf-btn active" data-status="all">全体</button>
+        <button class="sf-btn"        data-status="ok">OK のみ</button>
+        <button class="sf-btn"        data-status="problem">障害のみ</button>
+      </div>
+      <select id="group-select" class="group-select">
+        <option value="all">全グループ</option>
+      </select>
+      <button id="reset-btn" class="btn-reset" style="display:none">↺ リセット</button>
+    </div>
+    <div id="hit-count" class="hit-count" style="display:none"></div>
+
+    <!-- グリッドコンテナ -->
+    <div id="grid-container"></div>
+
+    <!-- 凡例 -->
+    <div class="legend">
+      <span class="leg-title">凡例</span>
+      <span class="leg-item"><span class="leg-dot ok"></span>OK</span>
+      <span class="leg-item"><span class="leg-dot warning"></span>WARNING</span>
+      <span class="leg-item"><span class="leg-dot down"></span>DOWN（点滅）</span>
+      <span class="leg-item"><span class="leg-dot maintenance"></span>MAINTENANCE</span>
+      <span class="leg-item"><span class="leg-dot unknown"></span>UNKNOWN</span>
+    </div>
+
+  </div><!-- /#tab-dashboard -->
+
+  <!-- ======= 障害履歴・統計タブ ======= -->
+  <div id="tab-stats" class="tab-panel" style="display:none">
+
+    <!-- 統計サマリーカード 3 枚 -->
+    <div class="sum-cards">
+      <div class="sum-card sum-card-uptime">
+        <div class="sum-label">稼働率（今月）</div>
+        <div class="sum-value" id="stat-uptime">—</div>
+        <div class="sum-sub">全ホスト平均</div>
+      </div>
+      <div class="sum-card sum-card-incidents">
+        <div class="sum-label">障害件数（今週）</div>
+        <div class="sum-value" id="stat-incidents">—</div>
+        <div class="sum-sub">直近 7 日間</div>
+      </div>
+      <div class="sum-card sum-card-mttr">
+        <div class="sum-label">平均復旧時間</div>
+        <div class="sum-value" id="stat-mttr">—</div>
+        <div class="sum-sub">直近の障害から算出</div>
+      </div>
+    </div>
+
+    <!-- タイムライン + グラフ -->
+    <div class="stats-row">
+
+      <div class="stats-card">
+        <h2 class="stats-card-title">障害・復旧タイムライン</h2>
+        <div id="timeline" class="timeline"></div>
+      </div>
+
+      <div class="stats-card">
+        <h2 class="stats-card-title">期間ごとの障害件数（日次・直近14日）</h2>
+        <div class="chart-wrap">
+          <canvas id="incidents-chart"></canvas>
+        </div>
+      </div>
+
+    </div>
+
+  </div><!-- /#tab-stats -->
+
+  <!-- ======= 詳細モーダル ======= -->
+  <div id="modal-overlay" class="modal-overlay" style="display:none">
+    <div class="modal" id="modal-box">
+
+      <!-- ヘッダー -->
+      <div class="modal-hdr">
+        <div>
+          <div class="modal-hostname" id="modal-hostname"></div>
+          <div class="modal-ip"       id="modal-ip"></div>
+        </div>
+        <button class="modal-close-btn" id="modal-close-btn">✕</button>
+      </div>
+
+      <!-- リソースカード 2×2 -->
+      <div class="res-grid">
+        <div class="res-card">
+          <div class="res-label">CPU 使用率</div>
+          <div class="res-val" id="res-cpu">—</div>
+        </div>
+        <div class="res-card">
+          <div class="res-label">メモリ使用率</div>
+          <div class="res-val" id="res-mem">—</div>
+        </div>
+        <div class="res-card">
+          <div class="res-label">ディスク使用率</div>
+          <div class="res-val" id="res-disk">—</div>
+        </div>
+        <div class="res-card">
+          <div class="res-label">稼働率（30日）</div>
+          <div class="res-val" id="res-avail">—</div>
+        </div>
+      </div>
+
+      <!-- ステータス行 -->
+      <div class="modal-status-row">
+        <span class="modal-status-label">ステータス:</span>
+        <span class="modal-status-val" id="modal-status-val"></span>
+      </div>
+
+      <!-- 障害情報（DOWN / WARNING の場合のみ） -->
+      <div class="modal-problem" id="modal-problem" style="display:none">
+        <div class="prob-row"><span class="prob-key">障害内容:</span><span id="prob-desc"></span></div>
+        <div class="prob-row"><span class="prob-key">発生時刻:</span><span id="prob-time"></span></div>
+        <div class="prob-row"><span class="prob-key">継続時間:</span><span id="prob-dur"></span></div>
+      </div>
+
+      <!-- フッター -->
+      <div class="modal-ftr">
+        <a id="modal-zabbix-link" href="#" target="_blank" rel="noopener noreferrer" class="modal-zabbix-link">
+          Zabbix で詳細を見る →
+        </a>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ツールチップ -->
+  <div id="tooltip" class="tooltip" style="display:none"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <script src="config.js"></script>
+  <script src="api.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>
