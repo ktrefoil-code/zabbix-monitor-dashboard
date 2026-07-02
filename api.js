@@ -109,7 +109,7 @@ class ZabbixAPI {
   // ----------------------------------------------------------------
   getProblems() {
     return this.#request("problem.get", {
-      output:     ["eventid", "objectid", "severity"],
+      output:     ["eventid", "objectid", "severity", "clock", "name"],
       severities: [2, 3, 4, 5],
       suppressed: false,
       recent:     false,
@@ -178,27 +178,44 @@ class ZabbixAPI {
 
     // Phase 2: 問題があればトリガー経由でホストへ紐付け
     const hostSeverityMap = new Map();
+    const hostProblemMap  = new Map(); // hostid → { desc, clock }
     if (problems.length > 0) {
       const triggerids = [...new Set(problems.map(p => p.objectid).filter(Boolean))];
       const triggers   = await this.#getTriggers(triggerids);
 
-      // triggerid → hostid[] の逆引き Map
       const trigHostMap = new Map();
       for (const t of triggers) {
         trigHostMap.set(t.triggerid, (t.hosts ?? []).map(h => h.hostid));
       }
 
-      // hostid ごとに最大 severity を記録
       for (const p of problems) {
         const sev     = parseInt(p.severity, 10);
         const hostids = trigHostMap.get(p.objectid) ?? [];
         for (const hid of hostids) {
           const cur = hostSeverityMap.get(hid) ?? 0;
-          if (sev > cur) hostSeverityMap.set(hid, sev);
+          if (sev > cur) {
+            hostSeverityMap.set(hid, sev);
+            hostProblemMap.set(hid, {
+              desc:  p.name  ?? "—",
+              clock: parseInt(p.clock ?? 0, 10),
+            });
+          }
         }
       }
     }
 
-    return { groups, hosts, hostSeverityMap };
+    // Phase 3: Zabbix Agent から実 CPU 使用率を取得
+    const hostids    = hosts.map(h => h.hostid);
+    const cpuItems   = hostids.length > 0 ? await this.getCpuItems(hostids) : [];
+    const hostCpuMap = new Map();
+    for (const item of cpuItems) {
+      const val = parseFloat(item.lastvalue);
+      if (!isNaN(val) && val >= 0) {
+        const cur = hostCpuMap.get(item.hostid);
+        if (cur == null || val > cur) hostCpuMap.set(item.hostid, Math.round(val * 10) / 10);
+      }
+    }
+
+    return { groups, hosts, hostSeverityMap, hostCpuMap, hostProblemMap };
   }
 }

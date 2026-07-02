@@ -16,17 +16,6 @@ const STATUS_LABEL = {
   UNKNOWN:     "不明",
 };
 
-const DUMMY_TRIGGERS = [
-  "Ping 応答なし",
-  "CPU 使用率が高い (> 90%)",
-  "メモリ使用率が危険水準 (> 95%)",
-  "ディスク残量が少ない (< 5%)",
-  "プロセス停止: nginx",
-  "SSH 接続不可",
-  "HTTP 503 Service Unavailable",
-  "ネットワーク帯域幅が飽和",
-];
-
 // ============================================================
 // ユーティリティ
 // ============================================================
@@ -36,81 +25,19 @@ function escHtml(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-/** hostid をシードにした決定的疑似乱数（0 以上 range 未満の整数）*/
-function pseudoRandom(seed, range) {
-  let h = 0;
-  for (const c of String(seed)) h = (Math.imul(h, 31) + c.charCodeAt(0)) | 0;
-  return Math.abs(h) % range;
-}
-
-// ============================================================
-// ダミーデータ生成（グリッドセル・モーダル用）
-// ============================================================
-
-/**
- * CPU 使用率を返す。
- * UNKNOWN のみ null（"—" 表示）。それ以外は必ず整数 % を返す。
- */
-function fakeCpu(hostid, status) {
-  if (status === "UNKNOWN") return null;
-  switch (status) {
-    case "DOWN":        return 78 + pseudoRandom(hostid + "cpu", 20); // 78–97%
-    case "WARNING":     return 60 + pseudoRandom(hostid + "cpu", 25); // 60–84%
-    case "MAINTENANCE": return 15 + pseudoRandom(hostid + "cpu", 45); // 15–59%
-    default:            return  5 + pseudoRandom(hostid + "cpu", 58); //  5–62%
-  }
-}
-
-function fakeMem(hostid, status) {
-  if (status === "UNKNOWN") return null;
-  switch (status) {
-    case "DOWN":        return 72 + pseudoRandom(hostid + "mem", 26);
-    case "WARNING":     return 52 + pseudoRandom(hostid + "mem", 35);
-    case "MAINTENANCE": return 20 + pseudoRandom(hostid + "mem", 40);
-    default:            return 18 + pseudoRandom(hostid + "mem", 55);
-  }
-}
-
-function fakeDisk(hostid, status) {
-  if (status === "UNKNOWN") return null;
-  switch (status) {
-    case "DOWN":        return 62 + pseudoRandom(hostid + "dsk", 36);
-    case "WARNING":     return 42 + pseudoRandom(hostid + "dsk", 44);
-    case "MAINTENANCE": return 12 + pseudoRandom(hostid + "dsk", 50);
-    default:            return 10 + pseudoRandom(hostid + "dsk", 62);
-  }
-}
-
-function fakeUptime(hostid, status) {
-  if (status === "UNKNOWN") return null;
-  switch (status) {
-    case "DOWN":    return (850 + pseudoRandom(hostid + "upt", 120)) / 10;
-    case "WARNING": return (950 + pseudoRandom(hostid + "upt",  40)) / 10;
-    default:        return (990 + pseudoRandom(hostid + "upt",  11)) / 10;
-  }
-}
-
-function fakeProblem(hostid, status) {
-  const minsAgo = status === "DOWN"
-    ? 5  + pseudoRandom(hostid + "pm", 120)
-    : 30 + pseudoRandom(hostid + "pm", 240);
-  const at = new Date(Date.now() - minsAgo * 60_000);
-  const h  = Math.floor(minsAgo / 60);
-  const m  = minsAgo % 60;
-  return {
-    desc:     DUMMY_TRIGGERS[pseudoRandom(hostid + "pt", DUMMY_TRIGGERS.length)],
-    time:     at.toLocaleString("ja-JP", {
-      month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", second: "2-digit",
-    }),
-    duration: h > 0 ? `${h} 時間 ${m} 分` : `${m} 分`,
-  };
+function formatDuration(sec) {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d} 日 ${h} 時間`;
+  if (h > 0) return `${h} 時間 ${m} 分`;
+  return `${Math.max(1, m)} 分`;
 }
 
 // ============================================================
 // API データ処理
 // ============================================================
-function processData({ groups, hosts, hostSeverityMap }) {
+function processData({ groups, hosts, hostSeverityMap, hostCpuMap, hostProblemMap }) {
   const gMap = new Map();
 
   for (const h of hosts) {
@@ -132,10 +59,11 @@ function processData({ groups, hosts, hostSeverityMap }) {
       displayName: h.name,
       ip:          iface?.ip ?? "—",
       status,
-      cpu:    fakeCpu(h.hostid, status),
-      mem:    fakeMem(h.hostid, status),
-      disk:   fakeDisk(h.hostid, status),
-      uptime: fakeUptime(h.hostid, status),
+      cpu:     hostCpuMap?.get(h.hostid)     ?? null,
+      mem:     null,
+      disk:    null,
+      uptime:  null,
+      problem: hostProblemMap?.get(h.hostid) ?? null,
     };
 
     for (const g of (h.groups ?? [])) {
@@ -487,13 +415,17 @@ function openModal(host) {
   statusEl.textContent = STATUS_LABEL[host.status] ?? host.status;
   statusEl.className   = `modal-status-val ${statusCls[host.status] ?? ""}`;
 
-  // 障害情報（DOWN / WARNING のみ）
+  // 障害情報（DOWN / WARNING かつ Zabbix 問題データあり）
   const probEl = document.getElementById("modal-problem");
-  if (host.status === "DOWN" || host.status === "WARNING") {
-    const p = fakeProblem(host.hostid, host.status);
-    document.getElementById("prob-desc").textContent = p.desc;
-    document.getElementById("prob-time").textContent = p.time;
-    document.getElementById("prob-dur").textContent  = p.duration;
+  if ((host.status === "DOWN" || host.status === "WARNING") && host.problem) {
+    const elapsedSec = Math.floor(Date.now() / 1000) - host.problem.clock;
+    document.getElementById("prob-desc").textContent = host.problem.desc;
+    document.getElementById("prob-time").textContent = new Date(host.problem.clock * 1000)
+      .toLocaleString("ja-JP", {
+        month: "2-digit", day: "2-digit",
+        hour:  "2-digit", minute: "2-digit", second: "2-digit",
+      });
+    document.getElementById("prob-dur").textContent = formatDuration(elapsedSec);
     probEl.style.display = "";
   } else {
     probEl.style.display = "none";
