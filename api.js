@@ -128,6 +128,23 @@ class ZabbixAPI {
   }
 
   // ----------------------------------------------------------------
+  // event.get — 障害・復旧イベント取得（障害履歴・統計タブ用）
+  // ----------------------------------------------------------------
+  getEvents(timeFrom) {
+    return this.#request("event.get", {
+      output:      ["eventid", "objectid", "clock", "value", "name"],
+      source:      0,
+      object:      0,
+      value:       [0, 1],
+      time_from:   timeFrom,
+      sortfield:   "clock",
+      sortorder:   "DESC",
+      limit:       500,
+      selectHosts: ["name"],
+    });
+  }
+
+  // ----------------------------------------------------------------
   // item.get — CPU使用率の最新値取得（Phase B/C で使用）
   //
   // Zabbix Agent の標準キー: system.cpu.util（合計・全コア）

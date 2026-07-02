@@ -16,8 +16,6 @@ const STATUS_LABEL = {
   UNKNOWN:     "不明",
 };
 
-const TODAY_SEED = new Date().toDateString();
-
 const DUMMY_TRIGGERS = [
   "Ping 応答なし",
   "CPU 使用率が高い (> 90%)",
@@ -27,12 +25,6 @@ const DUMMY_TRIGGERS = [
   "SSH 接続不可",
   "HTTP 503 Service Unavailable",
   "ネットワーク帯域幅が飽和",
-];
-
-// 統計タブのタイムライン用ダミーホスト名
-const DUMMY_HOST_NAMES = [
-  "web-01","web-03","web-06","db-02","db-05",
-  "biz-03","app-01","app-04","cache-01","lb-01",
 ];
 
 // ============================================================
@@ -537,28 +529,16 @@ function initModal() {
 // ============================================================
 // タブ切り替え（display: none / block で確実に切り替え）
 // ============================================================
-let statsRendered = false;
-
 function switchTab(tabName) {
-  // ツールチップを隠す
   hideTooltip();
-
-  // ---- タブボタン active 切替 ----
-  document.querySelectorAll(".tab-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.tab === tabName);
-  });
-
-  // ---- パネル表示切替（display スタイルを直接操作） ----
+  document.querySelectorAll(".tab-btn").forEach(btn =>
+    btn.classList.toggle("active", btn.dataset.tab === tabName));
   document.getElementById("tab-dashboard").style.display =
     tabName === "dashboard" ? "block" : "none";
   document.getElementById("tab-stats").style.display =
     tabName === "stats" ? "block" : "none";
-
-  // 統計タブは初回表示時にレンダリング
-  if (tabName === "stats" && !statsRendered) {
-    renderStats();
-    statsRendered = true;
-  }
+  // 統計タブをクリックするたびに最新データを即時取得
+  if (tabName === "stats") loadAndRenderStats();
 }
 
 function initTabs() {
@@ -568,43 +548,10 @@ function initTabs() {
 }
 
 // ============================================================
-// 障害履歴・統計タブ
+// 障害履歴・統計タブ（Zabbix event.get 実データ）
 // ============================================================
 
-// --- ダミーデータ生成 ---
-
-function buildTimelineEvents() {
-  const events = [];
-  const now    = Date.now();
-  const maxMs  = 7 * 24 * 60 * 60_000;
-  let offset   = (5 + pseudoRandom(TODAY_SEED + "tl0", 80)) * 60_000;
-
-  for (let i = 0; i < 28 && offset <= maxMs; i++) {
-    const seed = TODAY_SEED + "tl" + i;
-    const host = DUMMY_HOST_NAMES[pseudoRandom(seed + "h", DUMMY_HOST_NAMES.length)];
-    const r    = pseudoRandom(seed + "type", 10);
-    const type = r < 4 ? "recover" : r < 8 ? "down" : "warn";
-    const trig = DUMMY_TRIGGERS[pseudoRandom(seed + "trig", DUMMY_TRIGGERS.length)];
-
-    events.push({ time: new Date(now - offset), type, host, trigger: trig });
-    offset += (25 + pseudoRandom(seed + "gap", 460)) * 60_000;
-  }
-  return events;
-}
-
-function buildDailyData(days = 14) {
-  const labels = [], data = [];
-  const now = new Date();
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    labels.push(`${d.getMonth() + 1}/${d.getDate()}`);
-    data.push(pseudoRandom(d.toDateString() + "inc", 12));
-  }
-  return { labels, data };
-}
-
-// --- 描画 ---
+let incChart = null;
 
 function fmtEventTime(date) {
   const now = new Date();
@@ -617,33 +564,110 @@ function fmtEventTime(date) {
   });
 }
 
-let incChart = null;
+// Zabbix event.get レスポンスから統計データを算出
+function computeStats(events) {
+  const now             = Math.floor(Date.now() / 1000);
+  const sevenDaysAgo    = now - 7  * 24 * 60 * 60;
+  const fourteenDaysAgo = now - 14 * 24 * 60 * 60;
 
-function renderStats() {
+  // ---- タイムライン（最新50件、DESC 順のまま表示） ----
+  const timeline = events.slice(0, 50).map(ev => ({
+    time:    new Date(parseInt(ev.clock, 10) * 1000),
+    type:    ev.value === "0" ? "recover" : "down",
+    host:    (ev.hosts ?? [])[0]?.name ?? "不明なホスト",
+    trigger: ev.name,
+  }));
+
+  // ---- 日次障害件数（直近14日 × value=1 のみ集計）----
+  const labels = [], data = [];
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    labels.push(`${d.getMonth() + 1}/${d.getDate()}`);
+    data.push(0);
+  }
+  for (const ev of events) {
+    if (ev.value !== "1") continue;
+    const ts = parseInt(ev.clock, 10);
+    if (ts < fourteenDaysAgo) continue;
+    const d     = new Date(ts * 1000);
+    const label = `${d.getMonth() + 1}/${d.getDate()}`;
+    const idx   = labels.indexOf(label);
+    if (idx >= 0) data[idx]++;
+  }
+
+  // ---- 今週の障害件数 ----
+  const weekIncidents = events.filter(
+    ev => ev.value === "1" && parseInt(ev.clock, 10) >= sevenDaysAgo
+  ).length;
+
+  // ---- MTTR（問題→復旧ペアの平均秒数）----
+  // objectid(triggerid) ごとに問題発生→復旧のペアを作る（ASC 順で処理）
+  const asc = [...events].reverse();
+  const pendingMttr  = new Map();
+  const recoveryTimes = [];
+  for (const ev of asc) {
+    const ts = parseInt(ev.clock, 10);
+    if (ev.value === "1") {
+      pendingMttr.set(ev.objectid, ts);
+    } else if (ev.value === "0" && pendingMttr.has(ev.objectid)) {
+      recoveryTimes.push(ts - pendingMttr.get(ev.objectid));
+      pendingMttr.delete(ev.objectid);
+    }
+  }
+  const avgMttrSec = recoveryTimes.length > 0
+    ? Math.round(recoveryTimes.reduce((s, v) => s + v, 0) / recoveryTimes.length)
+    : null;
+
+  // ---- 稼働率（今月 = 月初〜現在の経過時間ベース）----
+  const monthStart = new Date();
+  monthStart.setDate(1);
+  monthStart.setHours(0, 0, 0, 0);
+  const monthStartTs = Math.floor(monthStart.getTime() / 1000);
+  const monthElapsed = now - monthStartTs;
+
+  let downSec = 0;
+  const pendingUptime = new Map();
+  for (const ev of asc) {
+    const ts = parseInt(ev.clock, 10);
+    if (ts < monthStartTs) continue;
+    if (ev.value === "1") {
+      pendingUptime.set(ev.objectid, ts);
+    } else if (ev.value === "0" && pendingUptime.has(ev.objectid)) {
+      downSec += ts - pendingUptime.get(ev.objectid);
+      pendingUptime.delete(ev.objectid);
+    }
+  }
+  // 未解決の問題は現在まで加算
+  for (const problemTs of pendingUptime.values()) {
+    downSec += now - problemTs;
+  }
+  const uptime = monthElapsed > 0
+    ? Math.max(0, Math.min(100, (monthElapsed - downSec) / monthElapsed * 100))
+    : 100;
+
+  return { timeline, labels, data, weekIncidents, avgMttrSec, uptime };
+}
+
+// 計算済み統計データを DOM に反映
+function renderStats({ timeline, labels, data, weekIncidents, avgMttrSec, uptime }) {
   // ---- タイムライン ----
-  const events = buildTimelineEvents();
-  document.getElementById("timeline").innerHTML = events.map(ev => {
-    const dotCls = ev.type === "recover" ? "dot-recover"
-                 : ev.type === "warn"    ? "dot-warn"
-                 :                         "dot-down";
-    const msg = ev.type === "recover"
+  document.getElementById("timeline").innerHTML = timeline.map(ev => {
+    const dotCls = ev.type === "recover" ? "dot-recover" : "dot-down";
+    const msg    = ev.type === "recover"
       ? `<span class="tl-host">${escHtml(ev.host)}</span> が復旧しました`
-      : `<span class="tl-host">${escHtml(ev.host)}</span> で${ev.type === "warn" ? "警告" : "障害発生"}`
+      : `<span class="tl-host">${escHtml(ev.host)}</span> で障害発生`
         + `<span class="tl-trigger">${escHtml(ev.trigger)}</span>`;
-
     return `<div class="tl-item">
       <div class="tl-dot ${dotCls}"></div>
       <span class="tl-time">${fmtEventTime(ev.time)}</span>
       <span class="tl-msg">${msg}</span>
     </div>`;
-  }).join("") || '<div style="padding:20px;color:#4a5a7a;font-size:12px;">イベントなし</div>';
+  }).join("") || '<div style="padding:20px;color:#4a5a7a;font-size:12px;">直近30日間のイベントはありません</div>';
 
-  // ---- 棒グラフ（Chart.js） ----
-  const { labels, data } = buildDailyData(14);
+  // ---- 棒グラフ（Chart.js）----
   const canvas = document.getElementById("incidents-chart");
-
   if (incChart) { incChart.destroy(); incChart = null; }
-
   if (typeof Chart !== "undefined") {
     incChart = new Chart(canvas.getContext("2d"), {
       type: "bar",
@@ -694,22 +718,31 @@ function renderStats() {
   }
 
   // ---- サマリーカード ----
-  const weekData  = buildDailyData(7);
-  const weekTotal = weekData.data.reduce((s, n) => s + n, 0);
-  document.getElementById("stat-incidents").textContent = `${weekTotal} 件`;
+  document.getElementById("stat-incidents").textContent = `${weekIncidents} 件`;
 
-  const mttrMins = 15 + pseudoRandom(TODAY_SEED + "mttr", 90);
-  const mh = Math.floor(mttrMins / 60), mm = mttrMins % 60;
-  document.getElementById("stat-mttr").textContent =
-    mh > 0 ? `${mh}h ${mm}m` : `${mttrMins} 分`;
-
-  if (allGroups && allGroups.length > 0) {
-    const allHosts = allGroups.flatMap(g => g.hosts);
-    const totalDown = allHosts.reduce((s, h) => s + pseudoRandom(h.hostid + "sla", 300), 0);
-    const avgUptime = (30 * 24 * 60 - totalDown / allHosts.length) / (30 * 24 * 60) * 100;
-    document.getElementById("stat-uptime").textContent = avgUptime.toFixed(1) + "%";
+  if (avgMttrSec != null) {
+    const h = Math.floor(avgMttrSec / 3600);
+    const m = Math.floor((avgMttrSec % 3600) / 60);
+    document.getElementById("stat-mttr").textContent =
+      h > 0 ? `${h}h ${m}m` : `${Math.max(1, Math.floor(avgMttrSec / 60))} 分`;
   } else {
-    document.getElementById("stat-uptime").textContent = "99.1%";
+    document.getElementById("stat-mttr").textContent = "—";
+  }
+
+  document.getElementById("stat-uptime").textContent = uptime.toFixed(1) + "%";
+}
+
+// event.get → computeStats → renderStats をまとめて実行
+async function loadAndRenderStats() {
+  try {
+    const timeFrom = Math.floor(Date.now() / 1000) - 30 * 24 * 60 * 60;
+    const events   = await api.getEvents(timeFrom);
+    renderStats(computeStats(events));
+  } catch (err) {
+    console.error("[GridMonitor] 統計データ取得エラー:", err);
+    const el = document.getElementById("timeline");
+    if (el) el.innerHTML =
+      `<div style="padding:20px;color:#a35040;font-size:12px;">データ取得エラー: ${escHtml(err.message)}</div>`;
   }
 }
 
@@ -772,9 +805,9 @@ async function refresh() {
     hideError();
     updateGroupSelect(allGroups);
     redraw();
-    // 統計タブが表示中なら再レンダリング
+    // 統計タブが表示中なら実データで再取得・再レンダリング
     if (document.getElementById("tab-stats").style.display === "block") {
-      renderStats();
+      loadAndRenderStats();
     }
   } catch (err) {
     console.error("[GridMonitor] API error:", err);
