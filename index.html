@@ -150,6 +150,12 @@
         </div>
       </div>
 
+      <!-- ICMP 監視のみ注記（Agent 未導入ホスト） -->
+      <div id="icmp-only-note" class="icmp-only-note" style="display:none">
+        <span class="icmp-only-icon">◉</span>
+        ICMP 監視のみ — Zabbix Agent 未導入のためリソース情報は取得できません
+      </div>
+
       <!-- ステータス行 -->
       <div class="modal-status-row">
         <span class="modal-status-label">ステータス:</span>
@@ -178,7 +184,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
   <script src="config.js"></script>
-  <script src="api.js?v=3"></script>
-  <script src="dashboard.js?v=3"></script>
+  <script src="api.js?v=4"></script>
+  <script src="dashboard.js?v=4"></script>
 </body>
 </html>

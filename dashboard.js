@@ -59,6 +59,7 @@ function processData({ groups, hosts, hostSeverityMap, hostCpuMap, hostProblemMa
       displayName: h.name,
       ip:          iface?.ip ?? "—",
       status,
+      hasAgent: hostCpuMap != null && hostCpuMap.has(h.hostid),
       cpu:     hostCpuMap?.get(h.hostid)     ?? null,
       mem:     null,
       disk:    null,
@@ -222,10 +223,10 @@ function createCell(host) {
   nameEl.className   = "cell-name";
   nameEl.textContent = shortName(host.name);
 
-  // 下段: CPU 使用率（データなし時は "—"）
+  // 下段: CPU 使用率 / ICMP ラベル
   const cpuEl = document.createElement("span");
-  cpuEl.className   = "cell-cpu";
-  cpuEl.textContent = host.cpu != null ? `${host.cpu}%` : "—";
+  cpuEl.className   = "cell-cpu" + (host.hasAgent ? "" : " cell-cpu-icmp");
+  cpuEl.textContent = host.cpu != null ? `${host.cpu}%` : host.hasAgent ? "—" : "ICMP";
 
   cell.appendChild(nameEl);
   cell.appendChild(cpuEl);
@@ -400,11 +401,20 @@ function openModal(host) {
   document.getElementById("modal-hostname").textContent = host.displayName || host.name;
   document.getElementById("modal-ip").textContent       = host.ip;
 
-  // リソースカード（各自独立した res-card に数値を設定）
-  document.getElementById("res-cpu").textContent   = host.cpu    != null ? `${host.cpu}%`               : "—";
-  document.getElementById("res-mem").textContent   = host.mem    != null ? `${host.mem}%`               : "—";
-  document.getElementById("res-disk").textContent  = host.disk   != null ? `${host.disk}%`              : "—";
-  document.getElementById("res-avail").textContent = host.uptime != null ? `${host.uptime.toFixed(1)}%` : "—";
+  // リソースグリッド表示切り替え（Agent あり↔ICMP のみ）
+  const resGrid  = document.querySelector(".res-grid");
+  const icmpNote = document.getElementById("icmp-only-note");
+  if (host.hasAgent) {
+    resGrid.style.display  = "";
+    icmpNote.style.display = "none";
+    document.getElementById("res-cpu").textContent   = host.cpu    != null ? `${host.cpu}%`               : "—";
+    document.getElementById("res-mem").textContent   = host.mem    != null ? `${host.mem}%`               : "—";
+    document.getElementById("res-disk").textContent  = host.disk   != null ? `${host.disk}%`              : "—";
+    document.getElementById("res-avail").textContent = host.uptime != null ? `${host.uptime.toFixed(1)}%` : "—";
+  } else {
+    resGrid.style.display  = "none";
+    icmpNote.style.display = "";
+  }
 
   // ステータスバッジ
   const statusEl = document.getElementById("modal-status-val");
